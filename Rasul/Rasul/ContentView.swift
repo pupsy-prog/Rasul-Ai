@@ -1,9 +1,21 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+
+struct Attachment: Identifiable {
+    let id = UUID()
+    let name: String
+    let mime: String
+    let data: Data
+    var text: String? = nil
+    var image: UIImage? = nil
+}
 
 struct Message: Identifiable {
     let id = UUID()
     let text: String
     let isUser: Bool
+    var attachments: [Attachment] = []
 }
 
 struct ContentView: View {
@@ -30,6 +42,37 @@ struct ContentView: View {
     }
 }
 
+struct CameraView: UIViewControllerRepresentable {
+    var onImage: (UIImage) -> Void
+    @Environment(\.dismiss) var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let p = UIImagePickerController()
+        p.sourceType = .camera
+        p.delegate = context.coordinator
+        return p
+    }
+
+    func updateUIViewController(_ vc: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: CameraView
+        init(_ p: CameraView) { parent = p }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage { parent.onImage(img) }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+    }
+}
+
 struct ChatView: View {
     let greeting: String
     let systemPrompt: String
@@ -50,6 +93,13 @@ struct ChatView: View {
     @State private var newTitle = ""
     @State private var confirmDelete = false
 
+    @State private var attachments: [Attachment] = []
+    @State private var showCamera = false
+    @State private var showPhotos = false
+    @State private var showFiles = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var notice: String? = nil
+
     let model = "gemini-3.5-flash"
 
     init(name: String, greeting: String, systemPrompt: String, mono: Bool) {
@@ -69,6 +119,11 @@ struct ChatView: View {
     var transcript: String {
         messages.map { ($0.isUser ? "Я: " : "Rasul: ") + $0.text }
             .joined(separator: "\n\n")
+    }
+
+    var canSend: Bool {
+        let hasText = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return !loading && (hasText || !attachments.isEmpty)
     }
 
     var body: some View {
@@ -97,6 +152,16 @@ struct ChatView: View {
             .presentationDetents([.height(220)])
         }
         .sheet(isPresented: $showStructure) { structureSheet }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraView { addImage($0) }
+                .ignoresSafeArea()
+        }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems,
+                      maxSelectionCount: 4, matching: .images)
+        .onChange(of: photoItems) { loadPhotos() }
+        .fileImporter(isPresented: $showFiles,
+                      allowedContentTypes: [.pdf, .text, .json, .commaSeparatedText, .sourceCode, .image],
+                      allowsMultipleSelection: false) { handleFile($0) }
         .alert("Переименовать", isPresented: $renaming) {
             TextField("Название", text: $newTitle)
             Button("Отмена", role: .cancel) {}
@@ -105,9 +170,18 @@ struct ChatView: View {
                 if !t.isEmpty { title = t }
             }
         }
+        .alert("Ошибка", isPresented: Binding(
+            get: { notice != nil },
+            set: { if !$0 { notice = nil } }
+        )) {
+            Button("Ок") {}
+        } message: {
+            Text(notice ?? "")
+        }
         .confirmationDialog("Удалить чат?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) {
                 messages = [Message(text: greeting, isUser: false)]
+                attachments = []
             }
             Button("Отмена", role: .cancel) {}
         }
@@ -214,34 +288,117 @@ struct ChatView: View {
 
     func bubble(_ m: Message) -> some View {
         let glass: Glass = m.isUser ? Glass.regular.tint(.orange) : Glass.regular
+        let font: Font = mono ? Font.system(.callout, design: .monospaced) : Font.body
         return HStack {
             if m.isUser { Spacer(minLength: 50) }
-            Text(m.text)
-                .font(mono ? .system(.callout, design: .monospaced) : .body)
-                .foregroundStyle(m.isUser ? Color.white : Color.primary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .glassEffect(glass, in: .rect(cornerRadius: 22))
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(m.attachments) { a in
+                    if let img = a.image {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 180)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    } else {
+                        Label(a.name, systemImage: "doc.fill").font(.callout)
+                    }
+                }
+                if !m.text.isEmpty {
+                    Text(m.text)
+                        .font(font)
+                        .textSelection(.enabled)
+                }
+            }
+            .foregroundStyle(m.isUser ? Color.white : Color.primary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .glassEffect(glass, in: .rect(cornerRadius: 22))
             if !m.isUser { Spacer(minLength: 50) }
         }
     }
 
-    var inputBar: some View {
-        HStack(spacing: 8) {
-            TextField("Напиши сообщение...", text: $input, axis: .vertical)
-                .lineLimit(1...4)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .glassEffect(.regular, in: .rect(cornerRadius: 22))
-            Button { send() } label: {
-                Image(systemName: "arrow.up")
-                    .font(.headline)
-                    .frame(width: 44, height: 44)
+    // MARK: - Поле ввода
+
+    var attachmentStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(attachments) { a in
+                    HStack(spacing: 6) {
+                        if let img = a.image {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        } else {
+                            Image(systemName: "doc.fill")
+                        }
+                        Text(a.name)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .frame(maxWidth: 110)
+                        Button {
+                            attachments.removeAll { $0.id == a.id }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(6)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 14))
+                }
             }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .disabled(loading)
+        }
+    }
+
+    var inputBar: some View {
+        VStack(spacing: 8) {
+            if !attachments.isEmpty { attachmentStrip }
+
+            HStack(spacing: 8) {
+                Menu {
+                    Button { showCamera = true } label: {
+                        Label("Камера", systemImage: "camera")
+                    }
+                    .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
+                    Button { showPhotos = true } label: {
+                        Label("Фото", systemImage: "photo")
+                    }
+                    Button { showFiles = true } label: {
+                        Label("Файлы", systemImage: "doc")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 40)
+                        .background(Color.primary.opacity(0.1), in: .circle)
+                }
+
+                TextField("Спросите Rasul", text: $input, axis: .vertical)
+                    .lineLimit(1...4)
+                    .padding(.horizontal, 4)
+
+                Button { } label: {
+                    Image(systemName: "mic")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 40)
+                        .background(Color.primary.opacity(0.1), in: .circle)
+                }
+
+                Button { send() } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(Color(.systemBackground))
+                        .frame(width: 40, height: 40)
+                        .background(Color.primary, in: .circle)
+                        .opacity(canSend ? 1 : 0.35)
+                }
+                .disabled(!canSend)
+            }
+            .padding(6)
+            .glassEffect(.regular, in: .capsule)
         }
         .padding(.horizontal)
         .padding(.bottom, 8)
@@ -250,7 +407,7 @@ struct ChatView: View {
     var structureSheet: some View {
         NavigationStack {
             List(messages.filter { $0.isUser }) { m in
-                Text(m.text).lineLimit(2)
+                Text(m.text.isEmpty ? "Вложение" : m.text).lineLimit(2)
             }
             .overlay {
                 if !messages.contains(where: { $0.isUser }) {
@@ -263,20 +420,93 @@ struct ChatView: View {
         .presentationDetents([.medium, .large])
     }
 
+    // MARK: - Вложения
+
+    func addImage(_ img: UIImage) {
+        let maxSide: CGFloat = 1280
+        let scale = min(1, maxSide / max(img.size.width, img.size.height))
+        let size = CGSize(width: img.size.width * scale, height: img.size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            img.draw(in: CGRect(origin: .zero, size: size))
+        }
+        if let d = resized.jpegData(compressionQuality: 0.7) {
+            attachments.append(Attachment(name: "Фото", mime: "image/jpeg", data: d, image: resized))
+        }
+    }
+
+    func loadPhotos() {
+        let items = photoItems
+        photoItems = []
+        guard !items.isEmpty else { return }
+        Task {
+            for item in items {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let img = UIImage(data: data) {
+                    addImage(img)
+                }
+            }
+        }
+    }
+
+    func handleFile(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else { return }
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+
+        guard let data = try? Data(contentsOf: url) else {
+            notice = "Не удалось открыть файл"
+            return
+        }
+        guard data.count < 10_000_000 else {
+            notice = "Файл слишком большой (максимум 10 МБ)"
+            return
+        }
+        let name = url.lastPathComponent
+        let type = UTType(filenameExtension: url.pathExtension)
+
+        if type?.conforms(to: .image) == true, let img = UIImage(data: data) {
+            addImage(img)
+        } else if type?.conforms(to: .pdf) == true {
+            attachments.append(Attachment(name: name, mime: "application/pdf", data: data))
+        } else if let s = String(data: data, encoding: .utf8) {
+            attachments.append(Attachment(name: name, mime: "text/plain", data: data, text: s))
+        } else {
+            notice = "Этот тип файла пока не поддерживается"
+        }
+    }
+
     // MARK: - Gemini
 
     func send() {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !loading else { return }
+        guard canSend else { return }
         guard !apiKey.isEmpty else { showKey = true; return }
-        messages.append(Message(text: text, isUser: true))
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        messages.append(Message(text: text, isUser: true, attachments: attachments))
         input = ""
+        attachments = []
         loading = true
         Task {
             let reply = await askGemini()
             messages.append(Message(text: reply, isUser: false))
             loading = false
         }
+    }
+
+    func parts(for m: Message) -> [[String: Any]] {
+        var p: [[String: Any]] = []
+        for a in m.attachments {
+            if let t = a.text {
+                p.append(["text": "Файл «\(a.name)»:\n\(t)"])
+            } else {
+                p.append(["inline_data": ["mime_type": a.mime,
+                                          "data": a.data.base64EncodedString()]])
+            }
+        }
+        if !m.text.isEmpty { p.append(["text": m.text]) }
+        if p.isEmpty { p.append(["text": " "]) }
+        return p
     }
 
     func askGemini() async -> String {
@@ -291,7 +521,7 @@ struct ChatView: View {
         let history = Array(messages.drop(while: { !$0.isUser }))
         let contents: [[String: Any]] = history.map {
             ["role": $0.isUser ? "user" : "model",
-             "parts": [["text": $0.text]]]
+             "parts": parts(for: $0)]
         }
         let body: [String: Any] = [
             "system_instruction": ["parts": [["text": systemPrompt]]],
