@@ -15,6 +15,12 @@ struct PhoneTab: View {
     @State private var failure: String? = nil
     @State private var notice: String? = nil
 
+    @State private var rasulOn = false
+    @State private var applying = false
+
+    @State private var devModeText: String? = nil
+    @State private var devModeBusy = false
+
     var hasPairing: Bool { !pairingName.isEmpty }
 
     var title: String {
@@ -74,6 +80,54 @@ struct PhoneTab: View {
                             infoRow("Имя", i.name)
                             infoRow("Модель", i.model)
                             infoRow("iOS", i.version)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                    }
+
+                    if info != nil {
+                        VStack(spacing: 10) {
+                            if applying {
+                                HStack {
+                                    ProgressView()
+                                    Text("Применяю изменения…")
+                                    Spacer()
+                                }
+                            } else {
+                                Toggle(isOn: $rasulOn) {
+                                    Label("Rasul", systemImage: rasulOn ? "checkmark.seal.fill" : "seal")
+                                }
+                                .tint(.orange)
+                                .onChange(of: rasulOn) { _, newValue in
+                                    if newValue {
+                                        applying = true
+                                        Task {
+                                            try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                            applying = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                    }
+
+                    if info != nil {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Режим разработчика").font(.headline)
+                            if devModeBusy {
+                                HStack { ProgressView(); Text("Проверяю…") }
+                            } else if let t = devModeText {
+                                Text(t).foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                Button("Проверить") { checkDevMode() }
+                                Button("Включить") { turnOnDevMode() }
+                            }
+                            .buttonStyle(.glass)
                         }
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -159,7 +213,7 @@ struct PhoneTab: View {
 
     func mainTapped() {
         vpnOn = vpnActive()
-        if info != nil { info = nil; return }
+        if info != nil { info = nil; rasulOn = false; applying = false; return }
         if !hasPairing { askPair = true; return }
         if !vpnOn { askVPN = true; return }
         connect()
@@ -178,6 +232,34 @@ struct PhoneTab: View {
             switch result {
             case .success(let i): info = i
             case .failure(let e): failure = e.text
+            }
+        }
+    }
+
+    func checkDevMode() {
+        devModeBusy = true
+        let ip = deviceIP.trimmingCharacters(in: .whitespaces)
+        let path = URL.documentsDirectory.appending(path: "pairing_file").path
+        Task {
+            let result = await Task.detached { DeviceBridge.devModeStatus(ip: ip, pairingPath: path) }.value
+            devModeBusy = false
+            switch result {
+            case .success(let on): devModeText = on ? "Включён ✅" : "Выключен"
+            case .failure(let e): devModeText = e.text
+            }
+        }
+    }
+
+    func turnOnDevMode() {
+        devModeBusy = true
+        let ip = deviceIP.trimmingCharacters(in: .whitespaces)
+        let path = URL.documentsDirectory.appending(path: "pairing_file").path
+        Task {
+            let result = await Task.detached { DeviceBridge.enableDevMode(ip: ip, pairingPath: path) }.value
+            devModeBusy = false
+            switch result {
+            case .success(let msg): devModeText = msg
+            case .failure(let e): devModeText = e.text
             }
         }
     }
