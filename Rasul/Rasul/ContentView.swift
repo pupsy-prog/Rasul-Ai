@@ -15,46 +15,45 @@ struct ContentView: View {
     @State private var loading = false
     @State private var showKey = false
 
+    @State private var title = "Rasul"
+    @State private var pinned = false
+    @State private var searching = false
+    @State private var query = ""
+    @State private var showStructure = false
+    @State private var renaming = false
+    @State private var newTitle = ""
+    @State private var confirmDelete = false
+
     let model = "gemini-3.5-flash"
     let systemPrompt = "Ты Rasul — дружелюбный ИИ-помощник. Отвечай на языке пользователя, коротко и по делу."
 
+    var shown: [Message] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if !searching || q.isEmpty { return messages }
+        return messages.filter { $0.text.localizedCaseInsensitiveContains(q) }
+    }
+
+    var transcript: String {
+        messages.map { ($0.isUser ? "Я: " : "Rasul: ") + $0.text }
+            .joined(separator: "\n\n")
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Text("Rasul").font(.headline)
-                Spacer()
-                Button("🔑") { showKey = true }
-            }
-            .padding()
+        ZStack {
+            LinearGradient(
+                colors: [Color.orange.opacity(0.35), Color(.systemBackground), Color.purple.opacity(0.25)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
 
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(messages) { m in
-                        HStack {
-                            if m.isUser { Spacer() }
-                            Text(m.text)
-                                .padding(12)
-                                .background(m.isUser ? Color.orange : Color(.systemGray5))
-                                .foregroundColor(m.isUser ? .white : .primary)
-                                .cornerRadius(16)
-                            if !m.isUser { Spacer() }
-                        }
-                    }
-                    if loading {
-                        HStack { ProgressView(); Spacer() }
-                    }
-                }
-                .padding()
+            VStack(spacing: 0) {
+                topBar
+                if searching { searchBar }
+                chatList
+                inputBar
             }
-
-            HStack {
-                TextField("Напиши сообщение...", text: $input)
-                    .textFieldStyle(.roundedBorder)
-                Button("Отправить") { send() }
-            }
-            .padding()
         }
+        .tint(.orange)
         .sheet(isPresented: $showKey) {
             VStack(spacing: 16) {
                 Text("API-ключ Gemini").font(.headline)
@@ -63,8 +62,175 @@ struct ContentView: View {
                 Button("Готово") { showKey = false }
             }
             .padding()
+            .presentationDetents([.height(220)])
+        }
+        .sheet(isPresented: $showStructure) { structureSheet }
+        .alert("Переименовать", isPresented: $renaming) {
+            TextField("Название", text: $newTitle)
+            Button("Отмена", role: .cancel) {}
+            Button("Готово") {
+                let t = newTitle.trimmingCharacters(in: .whitespaces)
+                if !t.isEmpty { title = t }
+            }
+        }
+        .confirmationDialog("Удалить чат?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) {
+                messages = [Message(text: "Привет! Я Rasul. Чем помочь?", isUser: false)]
+            }
+            Button("Отмена", role: .cancel) {}
         }
     }
+
+    // MARK: - Верхняя панель
+
+    var topBar: some View {
+        HStack {
+            Button { } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.title3)
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+            Spacer()
+            HStack(spacing: 4) {
+                if pinned { Image(systemName: "pin.fill").font(.caption) }
+                Text(title).font(.headline)
+            }
+            Spacer()
+            Menu {
+                Button { pinned.toggle() } label: {
+                    Label(pinned ? "Открепить" : "Закрепить",
+                          systemImage: pinned ? "pin.slash" : "pin")
+                }
+                Divider()
+                Button { searching.toggle(); query = "" } label: {
+                    Label("Найти в чате", systemImage: "magnifyingglass")
+                }
+                Button { showStructure = true } label: {
+                    Label("Структура чата", systemImage: "list.bullet")
+                }
+                ShareLink(item: transcript) {
+                    Label("Поделиться", systemImage: "square.and.arrow.up")
+                }
+                Button { newTitle = title; renaming = true } label: {
+                    Label("Переименовать", systemImage: "pencil")
+                }
+                Button { } label: {
+                    Label("Добавить в проект", systemImage: "folder")
+                }
+                .disabled(true)
+                Button { showKey = true } label: {
+                    Label("API-ключ", systemImage: "key")
+                }
+                Divider()
+                Button(role: .destructive) { confirmDelete = true } label: {
+                    Label("Удалить", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.title3)
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+    }
+
+    var searchBar: some View {
+        HStack {
+            Image(systemName: "magnifyingglass")
+            TextField("Найти в чате", text: $query)
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+            }
+        }
+        .padding(12)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+    }
+
+    // MARK: - Чат
+
+    var chatList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(shown) { m in bubble(m) }
+                    if loading {
+                        HStack {
+                            ProgressView()
+                                .padding(12)
+                                .glassEffect(.regular, in: .capsule)
+                            Spacer()
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding()
+            }
+            .onChange(of: messages.count) {
+                withAnimation { proxy.scrollTo("bottom") }
+            }
+        }
+    }
+
+    func bubble(_ m: Message) -> some View {
+        let glass: Glass = m.isUser ? Glass.regular.tint(.orange) : Glass.regular
+        return HStack {
+            if m.isUser { Spacer(minLength: 50) }
+            Text(m.text)
+                .foregroundStyle(m.isUser ? Color.white : Color.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .glassEffect(glass, in: .rect(cornerRadius: 22))
+                .textSelection(.enabled)
+            if !m.isUser { Spacer(minLength: 50) }
+        }
+    }
+
+    var inputBar: some View {
+        HStack(spacing: 8) {
+            TextField("Напиши сообщение...", text: $input, axis: .vertical)
+                .lineLimit(1...4)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+            Button { send() } label: {
+                Image(systemName: "arrow.up")
+                    .font(.headline)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
+            .disabled(loading)
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+    }
+
+    var structureSheet: some View {
+        NavigationStack {
+            List(messages.filter { $0.isUser }) { m in
+                Text(m.text).lineLimit(2)
+            }
+            .overlay {
+                if !messages.contains(where: { $0.isUser }) {
+                    Text("Пока пусто").foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Структура чата")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    // MARK: - Gemini
 
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
