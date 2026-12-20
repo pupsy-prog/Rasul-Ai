@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import CFNetwork
 
 struct Attachment: Identifiable {
     let id = UUID()
@@ -38,17 +39,183 @@ struct ContentView: View {
                 )
             }
             Tab("Ии", systemImage: "iphone") {
-                ChatView(
-                    name: "Rasul Ии",
-                    greeting: "Привет! Эта вкладка скоро получит новые способности. Пока я обычный чат.",
-                    systemPrompt: "Ты Rasul — дружелюбный ИИ-помощник. Отвечай на языке пользователя, коротко и по делу.",
-                    mono: false
-                )
+                PhoneView()
             }
         }
         .tint(.orange)
     }
 }
+
+// MARK: - Вкладка «Ии»
+
+struct PhoneView: View {
+    @AppStorage("pairingName") private var pairingName = ""
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showFiles = false
+    @State private var askPair = false
+    @State private var askVPN = false
+    @State private var vpnOn = false
+    @State private var notice: String? = nil
+
+    var hasPairing: Bool { !pairingName.isEmpty }
+    var connected: Bool { hasPairing && vpnOn }
+
+    var title: String {
+        if connected { return "Телефон подключён" }
+        if hasPairing { return "Почти готово" }
+        return "Ваш телефон не подключён"
+    }
+
+    var subtitle: String {
+        if connected { return "Pairing файл: \(pairingName)" }
+        if hasPairing { return "Осталось включить LocalDevVPN" }
+        return "Подключите кнопками ниже"
+    }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color.orange.opacity(0.35), Color(.systemBackground), Color.purple.opacity(0.25)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                Spacer()
+                Image(systemName: connected ? "iphone.gen3.radiowaves.left.and.right" : "iphone.slash")
+                    .font(.system(size: 54))
+                    .foregroundStyle(connected ? Color.green : Color.primary)
+                    .frame(width: 120, height: 120)
+                    .glassEffect(.regular, in: .circle)
+                Text(title)
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                Text(subtitle)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    statusRow(hasPairing, "Pairing файл добавлен")
+                    statusRow(vpnOn, "LocalDevVPN включён")
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+
+                Spacer()
+
+                VStack(spacing: 12) {
+                    Button { mainTapped() } label: {
+                        Text(connected ? "Отключить" : "Подключить телефон")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+
+                    Button { showFiles = true } label: {
+                        Text("Pairing файл")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                }
+            }
+            .padding()
+        }
+        .onAppear { vpnOn = vpnActive() }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { vpnOn = vpnActive() }
+        }
+        .fileImporter(isPresented: $showFiles,
+                      allowedContentTypes: [.item],
+                      allowsMultipleSelection: false) { importPairing($0) }
+        .alert("Сопряжение с Rasul", isPresented: $askPair) {
+            Button("Выбрать pairing файл") { showFiles = true }
+            Button("Открыть настройки") {
+                if let u = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(u)
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Rasul просит доступ к этому iPhone. Для подключения нужен pairing файл.")
+        }
+        .alert("Нужен LocalDevVPN", isPresented: $askVPN) {
+            Button("Проверить снова") {
+                vpnOn = vpnActive()
+                if !vpnOn { askVPN = true }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Откройте приложение LocalDevVPN, нажмите Connect и вернитесь в Rasul.")
+        }
+        .alert("Rasul", isPresented: Binding(
+            get: { notice != nil },
+            set: { if !$0 { notice = nil } }
+        )) {
+            Button("Ок") {}
+        } message: {
+            Text(notice ?? "")
+        }
+    }
+
+    func statusRow(_ ok: Bool, _ text: String) -> some View {
+        Label(text, systemImage: ok ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(ok ? Color.green : Color.secondary)
+    }
+
+    func mainTapped() {
+        vpnOn = vpnActive()
+        if connected {
+            disconnect()
+        } else if !hasPairing {
+            askPair = true
+        } else if !vpnOn {
+            askVPN = true
+        }
+    }
+
+    // Показывает, включён ли какой-нибудь VPN на телефоне
+    func vpnActive() -> Bool {
+        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any],
+              let scoped = settings["__SCOPED__"] as? [String: Any] else { return false }
+        return scoped.keys.contains { key in
+            ["tap", "tun", "ppp", "ipsec"].contains { key.contains($0) }
+        }
+    }
+
+    func importPairing(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else { return }
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+            notice = "Не удалось прочитать файл"
+            return
+        }
+        guard data.count < 1_000_000 else {
+            notice = "Файл слишком большой для pairing файла"
+            return
+        }
+        let dest = URL.documentsDirectory.appending(path: "pairing_file")
+        do {
+            try data.write(to: dest)
+            pairingName = url.lastPathComponent
+            vpnOn = vpnActive()
+            if !vpnOn { askVPN = true }
+        } catch {
+            notice = "Не удалось сохранить файл"
+        }
+    }
+
+    func disconnect() {
+        let dest = URL.documentsDirectory.appending(path: "pairing_file")
+        try? FileManager.default.removeItem(at: dest)
+        pairingName = ""
+    }
+}
+
+// MARK: - Камера
 
 struct CameraView: UIViewControllerRepresentable {
     var onImage: (UIImage) -> Void
@@ -80,6 +247,8 @@ struct CameraView: UIViewControllerRepresentable {
         }
     }
 }
+
+// MARK: - Чат
 
 struct ChatView: View {
     let greeting: String
