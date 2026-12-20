@@ -7,15 +7,41 @@ struct Message: Identifiable {
 }
 
 struct ContentView: View {
+    var body: some View {
+        TabView {
+            Tab("Чат", systemImage: "bubble.left.and.bubble.right.fill") {
+                ChatView(
+                    name: "Rasul",
+                    greeting: "Привет! Я Rasul. Чем помочь?",
+                    systemPrompt: "Ты Rasul — дружелюбный ИИ-помощник. Отвечай на языке пользователя, коротко и по делу.",
+                    mono: false
+                )
+            }
+            Tab("Code", systemImage: "chevron.left.forwardslash.chevron.right") {
+                ChatView(
+                    name: "Rasul Code",
+                    greeting: "Привет! Я Rasul Code. Напиши, какой код нужен.",
+                    systemPrompt: "Ты Rasul Code — помощник программиста. Пиши рабочий код, объясняй кратко, на языке пользователя.",
+                    mono: true
+                )
+            }
+        }
+        .tint(.orange)
+    }
+}
+
+struct ChatView: View {
+    let greeting: String
+    let systemPrompt: String
+    let mono: Bool
+
     @AppStorage("geminiKey") private var apiKey = ""
-    @State private var messages = [
-        Message(text: "Привет! Я Rasul. Чем помочь?", isUser: false)
-    ]
+    @State private var messages: [Message]
+    @State private var title: String
     @State private var input = ""
     @State private var loading = false
     @State private var showKey = false
 
-    @State private var title = "Rasul"
     @State private var pinned = false
     @State private var searching = false
     @State private var query = ""
@@ -25,7 +51,14 @@ struct ContentView: View {
     @State private var confirmDelete = false
 
     let model = "gemini-3.5-flash"
-    let systemPrompt = "Ты Rasul — дружелюбный ИИ-помощник. Отвечай на языке пользователя, коротко и по делу."
+
+    init(name: String, greeting: String, systemPrompt: String, mono: Bool) {
+        self.greeting = greeting
+        self.systemPrompt = systemPrompt
+        self.mono = mono
+        _messages = State(initialValue: [Message(text: greeting, isUser: false)])
+        _title = State(initialValue: name)
+    }
 
     var shown: [Message] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -53,7 +86,6 @@ struct ContentView: View {
                 inputBar
             }
         }
-        .tint(.orange)
         .sheet(isPresented: $showKey) {
             VStack(spacing: 16) {
                 Text("API-ключ Gemini").font(.headline)
@@ -75,7 +107,7 @@ struct ContentView: View {
         }
         .confirmationDialog("Удалить чат?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) {
-                messages = [Message(text: "Привет! Я Rasul. Чем помочь?", isUser: false)]
+                messages = [Message(text: greeting, isUser: false)]
             }
             Button("Отмена", role: .cancel) {}
         }
@@ -185,6 +217,7 @@ struct ContentView: View {
         return HStack {
             if m.isUser { Spacer(minLength: 50) }
             Text(m.text)
+                .font(mono ? .system(.callout, design: .monospaced) : .body)
                 .foregroundStyle(m.isUser ? Color.white : Color.primary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
