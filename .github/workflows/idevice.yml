@@ -1,0 +1,30 @@
+name: Build idevice
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Install Rust target
+        run: rustup target add aarch64-apple-ios
+      - name: Clone idevice
+        run: git clone --recursive https://github.com/jkcoxson/idevice
+      - name: Build FFI
+        working-directory: idevice
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        run: cargo build --release --package idevice-ffi --target aarch64-apple-ios
+      - name: Collect files
+        run: |
+          mkdir -p out/headers
+          find idevice -name "libidevice_ffi.a" -path "*aarch64-apple-ios/release*" | head -1 | xargs -I{} cp {} out/
+          rsync -am --include='*/' --include='*.h' --include='*.hpp' --exclude='*' idevice/ffi/ out/headers/
+          find idevice/target -name "idevice*.h" -exec cp {} out/headers/ \; || true
+          echo "=== все заголовки ==="
+          find out -type f | sort
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: idevice-ffi
+          path: out
