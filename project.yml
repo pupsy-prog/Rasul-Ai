@@ -5,7 +5,7 @@ targets:
   Rasul:
     type: application
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "26.0"
     sources: [Rasul]
     settings:
       base:
