@@ -37,6 +37,14 @@ struct ContentView: View {
                     mono: true
                 )
             }
+            Tab("Ии", systemImage: "iphone") {
+                ChatView(
+                    name: "Rasul Ии",
+                    greeting: "Привет! Эта вкладка скоро получит новые способности. Пока я обычный чат.",
+                    systemPrompt: "Ты Rasul — дружелюбный ИИ-помощник. Отвечай на языке пользователя, коротко и по делу.",
+                    mono: false
+                )
+            }
         }
         .tint(.orange)
     }
