@@ -14,6 +14,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Rasul
         INFOPLIST_KEY_NSCameraUsageDescription: "Rasul использует камеру, чтобы сделать фото для чата"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: 1.0
         CURRENT_PROJECT_VERSION: 1
         SWIFT_OBJC_BRIDGING_HEADER: Bridge/Rasul-Bridging-Header.h
