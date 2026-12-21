@@ -21,6 +21,9 @@ struct PhoneTab: View {
     @State private var devModeText: String? = nil
     @State private var devModeBusy = false
 
+    @State private var siriWarningCount = 0
+    @State private var showSiriWarning = false
+
     var hasPairing: Bool { !pairingName.isEmpty }
 
     var title: String {
@@ -105,6 +108,8 @@ struct PhoneTab: View {
                                         Task {
                                             try? await Task.sleep(nanoseconds: 2_000_000_000)
                                             applying = false
+                                            siriWarningCount = 0
+                                            showSiriWarning = true
                                         }
                                     }
                                 }
@@ -187,6 +192,23 @@ struct PhoneTab: View {
             Button("Отмена", role: .cancel) {}
         } message: {
             Text("Откройте приложение LocalDevVPN, нажмите Connect и вернитесь в Rasul.")
+        }
+        .alert("Rasul", isPresented: $showSiriWarning) {
+            Button("Открыть настройки Siri") {
+                if let u = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(u)
+                }
+            }
+            Button("Хорошо") {
+                siriWarningCount += 1
+                if siriWarningCount < 3 {
+                    showSiriWarning = true
+                }
+            }
+        } message: {
+            Text(siriWarningCount == 0
+                 ? "Пожалуйста, выключите Siri для нормальной работы Rasul"
+                 : "Не забудь выключить Siri в настройках")
         }
         .alert("Rasul", isPresented: Binding(
             get: { notice != nil },
