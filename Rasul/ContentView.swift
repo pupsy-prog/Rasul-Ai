@@ -82,6 +82,7 @@ struct ChatView: View {
     let mono: Bool
 
     @AppStorage("geminiKey") private var apiKey = ""
+    @AppStorage("rasulEnabled") private var rasulEnabled = true
     @State private var messages: [Message]
     @State private var title: String
     @State private var input = ""
@@ -190,6 +191,8 @@ struct ChatView: View {
         }
     }
 
+    // MARK: - Верхняя панель
+
     var topBar: some View {
         HStack {
             Button { } label: {
@@ -262,6 +265,8 @@ struct ChatView: View {
         .padding(.bottom, 8)
     }
 
+    // MARK: - Чат
+
     var chatList: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -315,6 +320,8 @@ struct ChatView: View {
             if !m.isUser { Spacer(minLength: 50) }
         }
     }
+
+    // MARK: - Поле ввода
 
     var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -417,6 +424,8 @@ struct ChatView: View {
         .presentationDetents([.medium, .large])
     }
 
+    // MARK: - Вложения
+
     func addImage(_ img: UIImage) {
         let maxSide: CGFloat = 1280
         let scale = min(1, maxSide / max(img.size.width, img.size.height))
@@ -472,8 +481,14 @@ struct ChatView: View {
         }
     }
 
+    // MARK: - Gemini
+
     func send() {
         guard canSend else { return }
+        guard rasulEnabled else {
+            notice = "Rasul отключён в Настройках iPhone. Включи его там (Настройки → Rasul → Rasul AI), чтобы продолжить."
+            return
+        }
         guard !apiKey.isEmpty else { showKey = true; return }
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         messages.append(Message(text: text, isUser: true, attachments: attachments))
