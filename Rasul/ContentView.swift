@@ -11,11 +11,106 @@ struct Attachment: Identifiable {
     var image: UIImage? = nil
 }
 
-struct Message: Identifiable {
-    let id = UUID()
-    let text: String
-    let isUser: Bool
+struct Message: Identifiable, Codable {
+    var id = UUID()
+    var text: String
+    var isUser: Bool
     var attachments: [Attachment] = []
+
+    enum CodingKeys: String, CodingKey { case id, text, isUser }
+}
+
+struct Conversation: Identifiable, Codable {
+    var id = UUID()
+    var title: String
+    var messages: [Message]
+    var updated = Date()
+}
+
+@MainActor
+final class ChatStore: ObservableObject {
+    private let fileURL: URL
+    let greeting: String
+    let baseTitle: String
+
+    @Published var conversations: [Conversation] {
+        didSet { save() }
+    }
+    @Published var currentID: UUID
+
+    init(key: String, baseTitle: String, greeting: String) {
+        self.greeting = greeting
+        self.baseTitle = baseTitle
+        let url = URL.documentsDirectory.appending(path: "chats-\(key).json")
+        self.fileURL = url
+        if let data = try? Data(contentsOf: url),
+           let saved = try? JSONDecoder().decode([Conversation].self, from: data),
+           !saved.isEmpty {
+            self.conversations = saved
+            self.currentID = saved[0].id
+        } else {
+            let c = Conversation(title: baseTitle, messages: [Message(text: greeting, isUser: false)])
+            self.conversations = [c]
+            self.currentID = c.id
+        }
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(conversations) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+
+    private func idx(_ id: UUID) -> Int? {
+        conversations.firstIndex { $0.id == id }
+    }
+
+    var current: Conversation {
+        conversations.first { $0.id == currentID } ?? conversations[0]
+    }
+
+    var messages: [Message] { current.messages }
+
+    func messages(of id: UUID) -> [Message] {
+        guard let i = idx(id) else { return [] }
+        return conversations[i].messages
+    }
+
+    func newChat() {
+        let c = Conversation(title: baseTitle, messages: [Message(text: greeting, isUser: false)])
+        conversations.insert(c, at: 0)
+        currentID = c.id
+    }
+
+    func select(_ id: UUID) { currentID = id }
+
+    func delete(_ id: UUID) {
+        conversations.removeAll { $0.id == id }
+        if conversations.isEmpty {
+            newChat()
+        } else if !conversations.contains(where: { $0.id == currentID }) {
+            currentID = conversations[0].id
+        }
+    }
+
+    func rename(_ title: String) {
+        guard let i = idx(currentID) else { return }
+        conversations[i].title = title
+    }
+
+    func append(_ m: Message, in id: UUID) {
+        guard let i = idx(id) else { return }
+        conversations[i].messages.append(m)
+        conversations[i].updated = Date()
+        if m.isUser && conversations[i].title == baseTitle {
+            let t = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { conversations[i].title = String(t.prefix(30)) }
+        }
+    }
+
+    func setLast(_ text: String, in id: UUID) {
+        guard let i = idx(id), !conversations[i].messages.isEmpty else { return }
+        conversations[i].messages[conversations[i].messages.count - 1].text = text
+    }
 }
 
 struct ContentView: View {
@@ -23,6 +118,7 @@ struct ContentView: View {
         TabView {
             Tab("Чат", systemImage: "bubble.left.and.bubble.right.fill") {
                 ChatView(
+                    storeKey: "main",
                     name: "Rasul",
                     greeting: "Привет! Я Rasul. Чем помочь?",
                     systemPrompt: "Ты Rasul — дружелюбный ИИ-помощник. Отвечай на языке пользователя, коротко и по делу.",
@@ -31,6 +127,7 @@ struct ContentView: View {
             }
             Tab("Code", systemImage: "chevron.left.forwardslash.chevron.right") {
                 ChatView(
+                    storeKey: "code",
                     name: "Rasul Code",
                     greeting: "Привет! Я Rasul Code. Напиши, какой код нужен.",
                     systemPrompt: "Ты Rasul Code — помощник программиста. Пиши рабочий код, объясняй кратко, на языке пользователя.",
@@ -39,6 +136,9 @@ struct ContentView: View {
             }
             Tab("Ии", systemImage: "iphone") {
                 PhoneTab()
+            }
+            Tab("Настройки", systemImage: "gearshape.fill") {
+                SettingsTab()
             }
         }
         .tint(.orange)
@@ -81,13 +181,17 @@ struct ChatView: View {
     let systemPrompt: String
     let mono: Bool
 
+    @StateObject private var store: ChatStore
+
     @AppStorage("geminiKey") private var apiKey = ""
+    @AppStorage("geminiModel") private var model = "gemini-3.5-flash-lite"
     @AppStorage("rasulEnabled") private var rasulEnabled = true
-    @State private var messages: [Message]
-    @State private var title: String
+    @AppStorage("speakReplies") private var speak = false
+
     @State private var input = ""
     @State private var loading = false
     @State private var showKey = false
+    @State private var showSidebar = false
 
     @State private var pinned = false
     @State private var searching = false
@@ -104,24 +208,23 @@ struct ChatView: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var notice: String? = nil
 
-    let model = "gemini-3.5-flash"
-
-    init(name: String, greeting: String, systemPrompt: String, mono: Bool) {
+    init(storeKey: String, name: String, greeting: String, systemPrompt: String, mono: Bool) {
         self.greeting = greeting
         self.systemPrompt = systemPrompt
         self.mono = mono
-        _messages = State(initialValue: [Message(text: greeting, isUser: false)])
-        _title = State(initialValue: name)
+        _store = StateObject(wrappedValue: ChatStore(key: storeKey, baseTitle: name, greeting: greeting))
     }
+
+    var effectiveKey: String { apiKey.isEmpty ? builtInKey : apiKey }
 
     var shown: [Message] {
         let q = query.trimmingCharacters(in: .whitespaces)
-        if !searching || q.isEmpty { return messages }
-        return messages.filter { $0.text.localizedCaseInsensitiveContains(q) }
+        if !searching || q.isEmpty { return store.messages }
+        return store.messages.filter { $0.text.localizedCaseInsensitiveContains(q) }
     }
 
     var transcript: String {
-        messages.map { ($0.isUser ? "Я: " : "Rasul: ") + $0.text }
+        store.messages.map { ($0.isUser ? "Я: " : "Rasul: ") + $0.text }
             .joined(separator: "\n\n")
     }
 
@@ -130,21 +233,50 @@ struct ChatView: View {
         return !loading && (hasText || !attachments.isEmpty)
     }
 
-    var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color.orange.opacity(0.35), Color(.systemBackground), Color.purple.opacity(0.25)],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+    var waitingForFirstWord: Bool {
+        loading && (store.messages.last?.text.isEmpty ?? false)
+    }
 
-            VStack(spacing: 0) {
-                topBar
-                if searching { searchBar }
-                chatList
-                inputBar
+    var body: some View {
+        ZStack(alignment: .leading) {
+            ZStack {
+                LinearGradient(
+                    colors: [Color.orange.opacity(0.35), Color(.systemBackground), Color.purple.opacity(0.25)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+                .ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    topBar
+                    if searching { searchBar }
+                    chatList
+                    inputBar
+                }
+            }
+
+            if showSidebar {
+                Color.black.opacity(0.3)
+                    .ignoresSafeArea()
+                    .onTapGesture { showSidebar = false }
+                    .transition(.opacity)
+                sidebar
+                    .padding(8)
+                    .transition(.move(edge: .leading))
             }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 30)
+                .onEnded { v in
+                    let dx = v.translation.width
+                    let dy = abs(v.translation.height)
+                    if dx > 80 && dy < 60 {
+                        showSidebar = true
+                    } else if dx < -80 && dy < 60 {
+                        showSidebar = false
+                    }
+                }
+        )
+        .animation(.easeInOut(duration: 0.25), value: showSidebar)
         .sheet(isPresented: $showKey) {
             VStack(spacing: 16) {
                 Text("API-ключ Gemini").font(.headline)
@@ -171,7 +303,7 @@ struct ChatView: View {
             Button("Отмена", role: .cancel) {}
             Button("Готово") {
                 let t = newTitle.trimmingCharacters(in: .whitespaces)
-                if !t.isEmpty { title = t }
+                if !t.isEmpty { store.rename(t) }
             }
         }
         .alert("Ошибка", isPresented: Binding(
@@ -184,18 +316,72 @@ struct ChatView: View {
         }
         .confirmationDialog("Удалить чат?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) {
-                messages = [Message(text: greeting, isUser: false)]
+                store.delete(store.currentID)
                 attachments = []
             }
             Button("Отмена", role: .cancel) {}
         }
     }
 
+    // MARK: - Боковая панель со списком чатов
+
+    var sidebar: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Чаты").font(.title2.bold())
+                Spacer()
+                Button {
+                    store.newChat()
+                    showSidebar = false
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 40)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                }
+            }
+
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(store.conversations) { c in
+                        Button {
+                            store.select(c.id)
+                            showSidebar = false
+                        } label: {
+                            HStack {
+                                Text(c.title).lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(12)
+                            .background(
+                                c.id == store.currentID ? Color.orange.opacity(0.25) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 14)
+                            )
+                        }
+                        .foregroundStyle(.primary)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                store.delete(c.id)
+                            } label: {
+                                Label("Удалить", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 300)
+        .frame(maxHeight: .infinity)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+    }
+
     // MARK: - Верхняя панель
 
     var topBar: some View {
         HStack {
-            Button { } label: {
+            Button { showSidebar = true } label: {
                 Image(systemName: "line.3.horizontal")
                     .font(.title3)
                     .foregroundStyle(.primary)
@@ -205,7 +391,7 @@ struct ChatView: View {
             Spacer()
             HStack(spacing: 4) {
                 if pinned { Image(systemName: "pin.fill").font(.caption) }
-                Text(title).font(.headline)
+                Text(store.current.title).font(.headline).lineLimit(1)
             }
             Spacer()
             Menu {
@@ -223,7 +409,7 @@ struct ChatView: View {
                 ShareLink(item: transcript) {
                     Label("Поделиться", systemImage: "square.and.arrow.up")
                 }
-                Button { newTitle = title; renaming = true } label: {
+                Button { newTitle = store.current.title; renaming = true } label: {
                     Label("Переименовать", systemImage: "pencil")
                 }
                 Button { } label: {
@@ -271,8 +457,12 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 10) {
-                    ForEach(shown) { m in bubble(m) }
-                    if loading {
+                    ForEach(shown) { m in
+                        if !(m.text.isEmpty && m.attachments.isEmpty) {
+                            bubble(m)
+                        }
+                    }
+                    if waitingForFirstWord {
                         HStack {
                             ProgressView()
                                 .padding(12)
@@ -284,8 +474,11 @@ struct ChatView: View {
                 }
                 .padding()
             }
-            .onChange(of: messages.count) {
+            .onChange(of: store.messages.count) {
                 withAnimation { proxy.scrollTo("bottom") }
+            }
+            .onChange(of: store.messages.last?.text) {
+                proxy.scrollTo("bottom")
             }
         }
     }
@@ -410,11 +603,11 @@ struct ChatView: View {
 
     var structureSheet: some View {
         NavigationStack {
-            List(messages.filter { $0.isUser }) { m in
+            List(store.messages.filter { $0.isUser }) { m in
                 Text(m.text.isEmpty ? "Вложение" : m.text).lineLimit(2)
             }
             .overlay {
-                if !messages.contains(where: { $0.isUser }) {
+                if !store.messages.contains(where: { $0.isUser }) {
                     Text("Пока пусто").foregroundStyle(.secondary)
                 }
             }
@@ -481,7 +674,7 @@ struct ChatView: View {
         }
     }
 
-    // MARK: - Gemini
+    // MARK: - Gemini (ответ идёт потоком, так быстрее)
 
     func send() {
         guard canSend else { return }
@@ -489,16 +682,21 @@ struct ChatView: View {
             notice = "Rasul отключён в Настройках iPhone. Включи его там (Настройки → Rasul → Rasul AI), чтобы продолжить."
             return
         }
-        guard !apiKey.isEmpty else { showKey = true; return }
+        guard !effectiveKey.isEmpty else { showKey = true; return }
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        messages.append(Message(text: text, isUser: true, attachments: attachments))
+        let cid = store.currentID
+        store.append(Message(text: text, isUser: true, attachments: attachments), in: cid)
+        store.append(Message(text: "", isUser: false), in: cid)
         input = ""
         attachments = []
         loading = true
+        Speaker.shared.stop()
         Task {
-            let reply = await askGemini()
-            messages.append(Message(text: reply, isUser: false))
+            await stream(in: cid)
             loading = false
+            if speak, let last = store.messages(of: cid).last, !last.text.isEmpty {
+                Speaker.shared.speak(last.text)
+            }
         }
     }
 
@@ -517,16 +715,20 @@ struct ChatView: View {
         return p
     }
 
-    func askGemini() async -> String {
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
-            return "Ошибка адреса"
+    func stream(in cid: UUID) async {
+        let trimmed = model.trimmingCharacters(in: .whitespaces)
+        let name = trimmed.isEmpty ? "gemini-3.5-flash-lite" : trimmed
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(name):streamGenerateContent?alt=sse") else {
+            store.setLast("Ошибка адреса", in: cid)
+            return
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        req.setValue(effectiveKey, forHTTPHeaderField: "x-goog-api-key")
 
-        let history = Array(messages.drop(while: { !$0.isUser }))
+        let all = store.messages(of: cid)
+        let history = Array(all.dropLast().drop(while: { !$0.isUser }))
         let contents: [[String: Any]] = history.map {
             ["role": $0.isUser ? "user" : "model",
              "parts": parts(for: $0)]
@@ -538,23 +740,39 @@ struct ChatView: View {
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         do {
-            let (data, _) = try await URLSession.shared.data(for: req)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return "Не удалось прочитать ответ"
+            let (bytes, response) = try await URLSession.shared.bytes(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status != 200 {
+                var raw = ""
+                for try await line in bytes.lines { raw += line + "\n" }
+                var msg = "Ошибка \(status)"
+                if let d = raw.data(using: .utf8),
+                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                   let e = j["error"] as? [String: Any],
+                   let m = e["message"] as? String {
+                    msg += ": " + m
+                }
+                store.setLast(msg, in: cid)
+                return
             }
-            if let err = json["error"] as? [String: Any],
-               let msg = err["message"] as? String {
-                return "Ошибка: \(msg)"
+            var full = ""
+            for try await line in bytes.lines {
+                guard line.hasPrefix("data:") else { continue }
+                let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                guard let d = payload.data(using: .utf8),
+                      let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                      let c = (j["candidates"] as? [[String: Any]])?.first,
+                      let content = c["content"] as? [String: Any],
+                      let ps = content["parts"] as? [[String: Any]] else { continue }
+                let piece = ps.compactMap { $0["text"] as? String }.joined()
+                if !piece.isEmpty {
+                    full += piece
+                    store.setLast(full, in: cid)
+                }
             }
-            if let c = (json["candidates"] as? [[String: Any]])?.first,
-               let content = c["content"] as? [String: Any],
-               let parts = content["parts"] as? [[String: Any]] {
-                let text = parts.compactMap { $0["text"] as? String }.joined()
-                if !text.isEmpty { return text }
-            }
-            return "Пустой ответ"
+            if full.isEmpty { store.setLast("Пустой ответ", in: cid) }
         } catch {
-            return "Нет связи: \(error.localizedDescription)"
+            store.setLast("Нет связи: \(error.localizedDescription)", in: cid)
         }
     }
 }
