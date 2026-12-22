@@ -121,7 +121,7 @@ struct ContentView: View {
                     storeKey: "main",
                     name: "Rasul",
                     greeting: "Привет! Я Rasul. Чем помочь?",
-                    systemPrompt: "Ты Rasul — дружелюбный ИИ-помощник. Отвечай на языке пользователя, коротко и по делу.",
+                    systemPrompt: "Ты Rasul — дружелюбный ИИ-помощник. Отвечай на языке пользователя, коротко и по делу. Если пользователь просит открыть приложение, вызвать такси или открыть сайт, вызывай соответствующую функцию.",
                     mono: false
                 )
             }
@@ -674,7 +674,7 @@ struct ChatView: View {
         }
     }
 
-    // MARK: - Gemini (ответ идёт потоком, так быстрее)
+    // MARK: - Gemini (ответ идёт потоком, умеет открывать приложения)
 
     func send() {
         guard canSend else { return }
@@ -735,7 +735,8 @@ struct ChatView: View {
         }
         let body: [String: Any] = [
             "system_instruction": ["parts": [["text": systemPrompt]]],
-            "contents": contents
+            "contents": contents,
+            "tools": [["function_declarations": Actions.declarations]]
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
@@ -764,6 +765,11 @@ struct ChatView: View {
                       let c = (j["candidates"] as? [[String: Any]])?.first,
                       let content = c["content"] as? [String: Any],
                       let ps = content["parts"] as? [[String: Any]] else { continue }
+                if let call = ps.compactMap({ $0["functionCall"] as? [String: Any] }).first {
+                    let note = Actions.run(call)
+                    full += (full.isEmpty ? "" : "\n") + note
+                    store.setLast(full, in: cid)
+                }
                 let piece = ps.compactMap { $0["text"] as? String }.joined()
                 if !piece.isEmpty {
                     full += piece
